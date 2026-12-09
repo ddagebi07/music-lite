@@ -29,6 +29,9 @@ const ID_MUTE: usize = 14;
 const ID_TOGGLE: usize = 15;
 const WM_RELOAD_KEYS: u32 = WM_APP + 2;
 const TIMER_TIP: usize = 1;
+const TIMER_FLY: usize = 2;
+static FLY_OPENED_MS: AtomicI64 = AtomicI64::new(0);
+static FLY_WAS_FG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 const HK_BASE: i32 = 10; // hotkey ids 10.. = hotkeys::ACTIONS, 1..3 = media keys
 static HWND_ATOM: AtomicIsize = AtomicIsize::new(0);
 static PREMUTE: AtomicI64 = AtomicI64::new(50);
@@ -43,6 +46,52 @@ fn action_id(action: &str) -> usize {
         "mute" => ID_MUTE,
         "show" => ID_TOGGLE,
         _ => 0,
+    }
+}
+
+fn fly_hwnd() -> HWND {
+    unsafe { FindWindowW(std::ptr::null(), w("YTM Lite Flyout").as_ptr()) }
+}
+
+/// Usable screen area (excludes the taskbar): (left, top, right, bottom) in pixels.
+pub fn work_area() -> (i32, i32, i32, i32) {
+    unsafe {
+        let mut r: RECT = std::mem::zeroed();
+        if SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut r as *mut RECT as *mut _, 0) == 0 {
+            return (0, 0, 1280, 720);
+        }
+        (r.left, r.top, r.right, r.bottom)
+    }
+}
+
+/// Called (UI thread) right after the flyout was shown: keep it out of the taskbar / Alt+Tab and start focus tracking.
+pub fn flyout_opened() {
+    FLY_OPENED_MS.store(crate::util::now_ms() as i64, SeqCst);
+    FLY_WAS_FG.store(false, SeqCst);
+    unsafe {
+        let h = fly_hwnd();
+        if !h.is_null() {
+            let ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+            SetWindowLongPtrW(h, GWL_EXSTYLE, (ex | WS_EX_TOOLWINDOW as isize) & !(WS_EX_APPWINDOW as isize));
+            SetWindowPos(h, std::ptr::null_mut(), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            SetForegroundWindow(h);
+        }
+    }
+}
+
+/// Close the flyout when the user clicks anywhere else (it lost the foreground).
+fn watch_flyout() {
+    if !ui::flyout_visible() {
+        return;
+    }
+    let age = crate::util::now_ms() as i64 - FLY_OPENED_MS.load(SeqCst);
+    let fg = unsafe { GetForegroundWindow() };
+    let mine = fly_hwnd();
+    let is_fg = !mine.is_null() && fg == mine;
+    if is_fg {
+        FLY_WAS_FG.store(true, SeqCst);
+    } else if age > 400 && (FLY_WAS_FG.load(SeqCst) || age > 2500) {
+        ui::flyout_hide();
     }
 }
 
@@ -249,7 +298,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TRAY => {
             match (lp as u32) & 0xFFFF {
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
-                WM_LBUTTONUP => do_command(hwnd, ID_OPEN),
+                WM_LBUTTONUP => ui::flyout(), // compact player above the taskbar
+                WM_LBUTTONDBLCLK => {
+                    ui::flyout_hide();
+                    do_command(hwnd, ID_OPEN) // double click = full window
+                }
                 WM_MBUTTONUP => do_command(hwnd, ID_PLAY), // middle click = play / pause
                 _ => {}
             }
@@ -277,6 +330,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER => {
             if wp == TIMER_TIP {
                 set_tip(hwnd);
+            } else if wp == TIMER_FLY {
+                watch_flyout();
             }
             0
         }
@@ -312,6 +367,7 @@ pub fn spawn(app: Arc<App>) {
         add_icon(hwnd);
         HWND_ATOM.store(hwnd as isize, SeqCst);
         register_hotkeys(hwnd);
+        SetTimer(hwnd, TIMER_FLY, 150, None);
         SetTimer(hwnd, TIMER_TIP, 2000, None); // tooltip shows what is playing
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {

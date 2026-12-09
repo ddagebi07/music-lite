@@ -439,3 +439,58 @@ export component MainWindow inherits Window {
         }
     }
 }
+
+
+// Compact flyout that opens above the taskbar tray icon (Windows).
+export component MiniWindow inherits Window {
+    title: "YTM Lite Flyout";
+    no-frame: true;
+    always-on-top: true;
+    width: 340px;
+    height: 188px;
+    background: G.bg;
+    default-font-family: "Geist";
+
+    in property <string> np-title;
+    in property <string> np-sub;
+    in property <bool> playing;
+    in property <float> pos;
+    in property <float> dur;
+    in-out property <float> volume: 70;
+    callback toggle();
+    callback next();
+    callback prev();
+    callback seek(float);
+    callback set-volume(float);
+    callback open-player();
+
+    Rectangle {
+        border-width: 1px; border-color: G.border-strong; border-radius: 8px; background: G.bg;
+        VerticalLayout {
+            padding: 14px; spacing: 8px;
+            VerticalLayout {
+                spacing: 2px;
+                Text { text: root.np-title == "" ? "Nothing playing" : root.np-title; overflow: elide; font-size: 14px; font-weight: 600; color: G.fg; }
+                Text { text: root.np-sub; overflow: elide; font-size: 12px; color: G.muted; }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: Math.floor(root.pos / 60) + ":" + (Math.mod(Math.floor(root.pos), 60) < 10 ? "0" : "") + Math.mod(Math.floor(root.pos), 60); vertical-alignment: center; font-size: 11px; color: G.muted; min-width: 32px; }
+                Bar { horizontal-stretch: 1; value: root.dur > 0 ? root.pos / root.dur : 0; released(f) => { root.seek(f * root.dur); } }
+                Text { text: Math.floor(root.dur / 60) + ":" + (Math.mod(Math.floor(root.dur), 60) < 10 ? "0" : "") + Math.mod(Math.floor(root.dur), 60); vertical-alignment: center; font-size: 11px; color: G.muted; min-width: 32px; }
+            }
+            HorizontalLayout {
+                spacing: 8px; alignment: center;
+                Btn { text: "Prev"; clicked => { root.prev(); } }
+                Btn { text: root.playing ? "Pause" : "Play"; primary: true; min-width: 90px; clicked => { root.toggle(); } }
+                Btn { text: "Next"; clicked => { root.next(); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Text { text: "Vol"; vertical-alignment: center; font-size: 11px; color: G.muted; }
+                Bar { horizontal-stretch: 1; value: root.volume / 100; released(f) => { root.volume = f * 100; root.set-volume(f * 100); } }
+                Btn { text: "Open player"; height: 28px; clicked => { root.open-player(); } }
+            }
+        }
+    }
+}

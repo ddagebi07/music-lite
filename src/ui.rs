@@ -18,6 +18,9 @@ slint::include_modules!();
 
 static WEAK: Mutex<Option<Weak<MainWindow>>> = Mutex::new(None);
 static VISIBLE: AtomicBool = AtomicBool::new(false);
+static MINI: Mutex<Option<Weak<MiniWindow>>> = Mutex::new(None);
+static MINI_VISIBLE: AtomicBool = AtomicBool::new(false);
+static KICK: AtomicBool = AtomicBool::new(false); // ask the poller for an immediate refresh
 
 enum Entry {
     Local(String),
@@ -261,6 +264,47 @@ fn apply_hotkeys(wk: &slint::Weak<MainWindow>, app: &Arc<App>) {
     });
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn flyout_visible() -> bool {
+    MINI_VISIBLE.load(SeqCst)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn flyout_hide() {
+    if !MINI_VISIBLE.swap(false, SeqCst) {
+        return;
+    }
+    if let Some(m) = lock(&MINI).clone() {
+        let _ = m.upgrade_in_event_loop(|m| {
+            let _ = m.hide();
+        });
+    }
+}
+
+/// Opens the compact player near the tray (or closes it if it is already open).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn flyout() {
+    if flyout_visible() {
+        return flyout_hide();
+    }
+    let Some(m) = lock(&MINI).clone() else { return };
+    MINI_VISIBLE.store(true, SeqCst);
+    KICK.store(true, SeqCst);
+    let _ = m.upgrade_in_event_loop(|m| {
+        #[cfg(windows)]
+        {
+            let sf = m.window().scale_factor();
+            let (l, t, r, b) = crate::tray::work_area();
+            let (w, h) = ((340.0 * sf) as i32, (188.0 * sf) as i32);
+            let margin = (12.0 * sf) as i32;
+            m.window().set_position(slint::PhysicalPosition::new((r - w - margin).max(l), (b - h - margin).max(t)));
+        }
+        let _ = m.show();
+        #[cfg(windows)]
+        crate::tray::flyout_opened();
+    });
+}
+
 pub fn show(tab: Option<i32>) {
     let weak = lock(&WEAK).clone();
     if let Some(wk) = weak {
@@ -307,6 +351,28 @@ pub fn run(app: Arc<App>, start_hidden: bool, on_started: impl FnOnce() + 'stati
     *lock(&WEAK) = Some(w.as_weak());
     let st: St = Arc::new(Mutex::new(Ui::default()));
     let wk = w.as_weak();
+
+    // ---- taskbar flyout (compact player)
+    {
+        let m = MiniWindow::new().map_err(|e| e.to_string())?;
+        *lock(&MINI) = Some(m.as_weak());
+        let a = app.clone();
+        m.on_toggle(move || { let a = a.clone(); bg(move || a.player.toggle()) });
+        let a = app.clone();
+        m.on_next(move || { let a = a.clone(); bg(move || a.player.next()) });
+        let a = app.clone();
+        m.on_prev(move || { let a = a.clone(); bg(move || a.player.prev()) });
+        let a = app.clone();
+        m.on_seek(move |s| { let a = a.clone(); bg(move || a.player.seek(s as f64)) });
+        let a = app.clone();
+        m.on_set_volume(move |v| { let a = a.clone(); bg(move || a.set_volume(v.round() as i64)) });
+        m.on_open_player(move || {
+            flyout_hide();
+            show(None);
+        });
+        // the Mini window must outlive this function: the event loop holds it through its weak handle only
+        std::mem::forget(m);
+    }
 
     w.window().on_close_requested(|| {
         VISIBLE.store(false, SeqCst);
@@ -751,14 +817,26 @@ pub fn run(app: Arc<App>, start_hidden: bool, on_started: impl FnOnce() + 'stati
         std::thread::Builder::new()
             .name("ui-poll".into())
             .spawn(move || loop {
-                std::thread::sleep(std::time::Duration::from_millis(1000));
-                if !VISIBLE.load(SeqCst) {
+                for _ in 0..10 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    if KICK.swap(false, SeqCst) {
+                        break;
+                    }
+                }
+                if !VISIBLE.load(SeqCst) && !MINI_VISIBLE.load(SeqCst) {
                     continue;
                 }
                 let known = lock(&s).qver;
                 let snap = a.player.snapshot(known);
                 let s2 = s.clone();
-                if wk2.upgrade_in_event_loop(move |w| apply_snapshot(&w, &s2, &snap)).is_err() {
+                if wk2.upgrade_in_event_loop(move |w| {
+                    apply_snapshot(&w, &s2, &snap);
+                    if MINI_VISIBLE.load(SeqCst) {
+                        if let Some(m) = lock(&MINI).as_ref().and_then(|m| m.upgrade()) {
+                            apply_mini(&m, &s2, &snap);
+                        }
+                    }
+                }).is_err() {
                     return; // event loop is gone
                 }
             })
@@ -809,5 +887,25 @@ fn apply_snapshot(w: &MainWindow, st: &St, snap: &Value) {
     }
     if let Some(r) = snap["radio"].as_bool() {
         w.set_radio(r);
+    }
+}
+
+fn apply_mini(m: &MiniWindow, st: &St, snap: &Value) {
+    let g = lock(st);
+    let cur = g.idx.and_then(|i| g.queue.get(i));
+    m.set_np_title(cur.map(|t| t.title.clone()).unwrap_or_default().into());
+    let sub = match snap["error"].as_str() {
+        Some(e) => e.to_string(),
+        None if snap["loading"].as_bool() == Some(true) => "Loading...".to_string(),
+        None => cur.map(|t| t.artist.clone()).unwrap_or_default(),
+    };
+    m.set_np_sub(sub.into());
+    m.set_playing(snap["playing"].as_bool().unwrap_or(false));
+    m.set_pos(snap["pos"].as_f64().unwrap_or(0.0) as f32);
+    m.set_dur(snap["dur"].as_f64().unwrap_or(0.0) as f32);
+    if let Some(v) = snap["vol"].as_f64() {
+        if (m.get_volume() as f64 - v).abs() > 1.0 {
+            m.set_volume(v as f32);
+        }
     }
 }

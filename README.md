@@ -47,7 +47,7 @@ Change them on the **Keys** tab (any of Ctrl/Alt/Shift/Win plus a key, e.g. `Win
 empty = off). The tab shows whether Windows accepted each one. Some combinations are reserved by Windows itself
 (for example Win+PrtSc takes screenshots) and will show "in use by another program". Keyboard media keys always work.
 
-Tray icon: left click opens the player, middle click plays/pauses, right click shows the menu (now playing, play/pause,
+Tray icon: left click opens a compact player flyout above the taskbar (title, seek, prev/play/next, volume, "Open player"; it closes when you click elsewhere), double click opens the full window, middle click plays/pauses, right click shows the menu (now playing, play/pause,
 next/previous, volume, mute, open, shortcuts, phone pairing). The tooltip shows the current song.
 
 ## Phone connection stays the same
