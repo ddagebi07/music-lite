@@ -2,12 +2,13 @@
 //! visible; closing it hides it (music keeps playing, the tray/menu-bar item stays).
 //! Rule: the UI thread never blocks. Network / mpv work runs on worker threads and reports back via the event loop.
 use crate::{
+    hotkeys,
     server::{self, App},
     util::{lock, log},
     ytm::{ListRef, Track},
 };
 use serde_json::Value;
-use slint::{CloseRequestResponse, ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
+use slint::{CloseRequestResponse, ComponentHandle, Model, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel, Weak};
 use std::sync::{
     atomic::{AtomicBool, Ordering::SeqCst},
     Arc, Mutex,
@@ -127,13 +128,38 @@ fn refresh_pairing(w: &MainWindow, app: &App) {
         Some(h) => {
             let url = server::remote_url(app, &h);
             w.set_qr(qr_image(&url));
-            w.set_pair_url(url.into());
+            w.set_pair_url(format!("{url}\n(If a scan fails, type this address into the phone's browser.)").into());
+            let alt = server::host_name()
+                .map(|n| {
+                    let (port, t) = (app.port.load(SeqCst), lock(&app.cfg).token.clone());
+                    format!("By name, valid even if this PC's IP changes: http://{n}:{port}/#t={t}  (iPhone: http://{n}.local:{port}/#t={t})")
+                })
+                .unwrap_or_default();
+            w.set_pair_alt(alt.into());
         }
         None => {
             w.set_qr(Image::default());
             w.set_pair_url("No network connection found. Connect this PC to Wi-Fi/Ethernet, then reopen this tab.".into());
         }
     }
+}
+
+fn refresh_keys(w: &MainWindow, app: &App) {
+    let rows: Vec<KeyRow> = hotkeys::ACTIONS
+        .iter()
+        .map(|(a, label, _)| {
+            let combo = lock(&app.cfg).hotkey(a);
+            let state = if cfg!(windows) { if combo.is_empty() { "disabled".to_string() } else { hotkeys::status_of(a) } } else { "Windows only".to_string() };
+            KeyRow { name: (*label).into(), state: state.into() }
+        })
+        .collect();
+    w.set_keys(ModelRc::new(VecModel::from(rows)));
+}
+
+fn load_key_edits(w: &MainWindow, app: &App) {
+    let v: Vec<SharedString> = hotkeys::ACTIONS.iter().map(|(a, _, _)| lock(&app.cfg).hotkey(a).into()).collect();
+    w.set_key_edit(ModelRc::new(VecModel::from(v)));
+    refresh_keys(w, app);
 }
 
 fn refresh_account(w: &MainWindow, app: &App) {
@@ -224,6 +250,17 @@ fn open_picker(w: &MainWindow, app: &App, st: &mut Ui, tracks: Vec<Track>) {
 
 // ---------------------------------------------------------------- public API
 
+/// Re-register global shortcuts (Windows) and refresh the status column a moment later.
+fn apply_hotkeys(wk: &slint::Weak<MainWindow>, app: &Arc<App>) {
+    #[cfg(windows)]
+    crate::tray::reload_hotkeys();
+    let (wk, app) = (wk.clone(), app.clone());
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        let _ = wk.upgrade_in_event_loop(move |w| refresh_keys(&w, &app));
+    });
+}
+
 pub fn show(tab: Option<i32>) {
     let weak = lock(&WEAK).clone();
     if let Some(wk) = weak {
@@ -235,6 +272,24 @@ pub fn show(tab: Option<i32>) {
             VISIBLE.store(true, SeqCst);
             let _ = w.show();
             w.window().set_minimized(false);
+        });
+    }
+}
+
+/// Show the window if hidden, hide it if shown (global hotkey).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn toggle() {
+    let weak = lock(&WEAK).clone();
+    if let Some(wk) = weak {
+        let _ = wk.upgrade_in_event_loop(|w| {
+            if VISIBLE.load(SeqCst) {
+                VISIBLE.store(false, SeqCst);
+                let _ = w.hide();
+            } else {
+                VISIBLE.store(true, SeqCst);
+                let _ = w.show();
+                w.window().set_minimized(false);
+            }
         });
     }
 }
@@ -624,6 +679,47 @@ pub fn run(app: Arc<App>, start_hidden: bool, on_started: impl FnOnce() + 'stati
             }
         });
         let (a, wk2) = (app.clone(), wk.clone());
+        w.on_keys_apply(move || {
+            let Some(w) = wk2.upgrade() else { return };
+            let edits: Vec<String> = w.get_key_edit().iter().map(|s| s.trim().to_string()).collect();
+            // validate everything first: nothing is saved if one entry is wrong
+            let mut seen: Vec<(u32, u32)> = vec![];
+            for (i, (_, label, _)) in hotkeys::ACTIONS.iter().enumerate() {
+                match hotkeys::parse(edits.get(i).map(String::as_str).unwrap_or("")) {
+                    Err(e) => return w.set_keys_note(format!("{label}: {e}").into()),
+                    Ok(Some(c)) => {
+                        if seen.contains(&(c.mods, c.vk)) {
+                            return w.set_keys_note(format!("{label}: this combination is used twice").into());
+                        }
+                        seen.push((c.mods, c.vk));
+                    }
+                    Ok(None) => {}
+                }
+            }
+            {
+                let mut c = lock(&a.cfg);
+                for (i, (act, _, _)) in hotkeys::ACTIONS.iter().enumerate() {
+                    c.hotkeys.insert((*act).to_string(), edits[i].clone());
+                }
+                c.save();
+            }
+            w.set_keys_note("Saved.".into());
+            apply_hotkeys(&wk2, &a);
+        });
+        let (a, wk2) = (app.clone(), wk.clone());
+        w.on_keys_reset(move || {
+            {
+                let mut c = lock(&a.cfg);
+                c.hotkeys.clear();
+                c.save();
+            }
+            if let Some(w) = wk2.upgrade() {
+                load_key_edits(&w, &a);
+                w.set_keys_note("Defaults restored.".into());
+            }
+            apply_hotkeys(&wk2, &a);
+        });
+        let (a, wk2) = (app.clone(), wk.clone());
         w.on_reset_pairing(move || {
             {
                 let mut c = lock(&a.cfg);
@@ -642,6 +738,7 @@ pub fn run(app: Arc<App>, start_hidden: bool, on_started: impl FnOnce() + 'stati
                 match t {
                     2 => refresh_playlists(&w, &a, &mut lock(&s)),
                     4 => refresh_pairing(&w, &a),
+                    5 => load_key_edits(&w, &a),
                     _ => {}
                 }
             }

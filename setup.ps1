@@ -27,6 +27,14 @@ if (-not (Test-Path "$dir\mpv.exe")) {
   if (-not $exe) { throw 'mpv.exe not found after extraction (install 7-Zip and re-run, or copy mpv.exe manually).' }
   Copy-Item $exe.FullName "$dir\mpv.exe" -Force
 }
+# Let the phone reach the player on home (Private) networks. Needs admin; skipped silently otherwise.
+try {
+  $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+  if ($isAdmin -and -not (Get-NetFirewallRule -DisplayName 'YTM Lite remote' -ErrorAction SilentlyContinue)) {
+    New-NetFirewallRule -DisplayName 'YTM Lite remote' -Direction Inbound -Action Allow -Protocol TCP -LocalPort 8765 -Profile Private | Out-Null
+    Write-Host 'Firewall rule added for the phone remote (port 8765, private networks).'
+  }
+} catch {}
 Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 
 if ($Autostart) {

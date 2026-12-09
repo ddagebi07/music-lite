@@ -38,3 +38,21 @@ invalidates all phones.
 - The phone page's home-screen icon is an SVG: Android shows it, iOS uses a generic icon.
 - Third-party license: the UI toolkit Slint is GPL-3.0 / royalty-free-license / commercial. Fine for personal use;
   if you redistribute binaries, comply with its license (https://slint.dev).
+
+## Keyboard shortcuts and tray (Windows)
+
+Global shortcuts work everywhere, also while the window is closed. Defaults: Ctrl+Alt+Space play/pause,
+Ctrl+Alt+Left/Right previous/next, Ctrl+Alt+Up/Down volume, Ctrl+Alt+End mute, Ctrl+Alt+M show/hide the window.
+Change them on the **Keys** tab (any of Ctrl/Alt/Shift/Win plus a key, e.g. `Win+ScrollLock`, `Win+Pause`, `Shift+F9`;
+empty = off). The tab shows whether Windows accepted each one. Some combinations are reserved by Windows itself
+(for example Win+PrtSc takes screenshots) and will show "in use by another program". Keyboard media keys always work.
+
+Tray icon: left click opens the player, middle click plays/pauses, right click shows the menu (now playing, play/pause,
+next/previous, volume, mute, open, shortcuts, phone pairing). The tooltip shows the current song.
+
+## Phone connection stays the same
+
+The pairing code and port (8765) are stored in `config.json` and never change unless you press "Reset pairing". The port is
+never shifted: if it is busy the app waits and retries. The Phone tab also shows an address by PC name that survives IP
+changes. The phone page keeps retrying when the PC sleeps or the Wi-Fi drops. For the best result give the PC a fixed
+IP/DHCP reservation in your router and run `setup.ps1 -Autostart` (as administrator once, to open the firewall).

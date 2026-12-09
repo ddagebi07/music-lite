@@ -1,5 +1,7 @@
 //! Windows tray icon, global media keys, single-instance guard.
 use crate::{ui, util::lock, App};
+use crate::hotkeys;
+use std::sync::atomic::{AtomicI64, AtomicIsize, Ordering::SeqCst};
 use std::sync::{Arc, OnceLock};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -19,6 +21,90 @@ const ID_RESET: usize = 6;
 const ID_UPDATE: usize = 7;
 const ID_LOG: usize = 8;
 const ID_QUIT: usize = 9;
+const ID_VOLUP: usize = 10;
+const ID_VOLDN: usize = 11;
+const ID_KEYS: usize = 12;
+const ID_NOW: usize = 13;
+const ID_MUTE: usize = 14;
+const ID_TOGGLE: usize = 15;
+const WM_RELOAD_KEYS: u32 = WM_APP + 2;
+const TIMER_TIP: usize = 1;
+const HK_BASE: i32 = 10; // hotkey ids 10.. = hotkeys::ACTIONS, 1..3 = media keys
+static HWND_ATOM: AtomicIsize = AtomicIsize::new(0);
+static PREMUTE: AtomicI64 = AtomicI64::new(50);
+
+fn action_id(action: &str) -> usize {
+    match action {
+        "play_pause" => ID_PLAY,
+        "next" => ID_NEXT,
+        "prev" => ID_PREV,
+        "vol_up" => ID_VOLUP,
+        "vol_down" => ID_VOLDN,
+        "mute" => ID_MUTE,
+        "show" => ID_TOGGLE,
+        _ => 0,
+    }
+}
+
+/// Ask the tray thread to re-read the configured shortcuts and register them again.
+pub fn reload_hotkeys() {
+    let h = HWND_ATOM.load(SeqCst);
+    if h != 0 {
+        unsafe {
+            PostMessageW(h as HWND, WM_RELOAD_KEYS, 0, 0);
+        }
+    }
+}
+
+/// Runs on the tray thread (the window's owner). Registers media keys and every configured shortcut.
+fn register_hotkeys(hwnd: HWND) {
+    let Some(app) = APP.get() else { return };
+    unsafe {
+        for id in 1..(HK_BASE + 32) {
+            UnregisterHotKey(hwnd, id);
+        }
+        RegisterHotKey(hwnd, 1, 0, VK_MEDIA_PLAY_PAUSE as u32);
+        RegisterHotKey(hwnd, 2, 0, VK_MEDIA_NEXT_TRACK as u32);
+        RegisterHotKey(hwnd, 3, 0, VK_MEDIA_PREV_TRACK as u32);
+        for (i, (action, label, _)) in hotkeys::ACTIONS.iter().enumerate() {
+            let text = crate::util::lock(&app.cfg).hotkey(action);
+            let st = match hotkeys::parse(&text) {
+                Ok(None) => "disabled".to_string(),
+                Ok(Some(c)) => {
+                    // MOD_NOREPEAT (0x4000): holding the keys must not skip a dozen tracks
+                    if RegisterHotKey(hwnd, HK_BASE + i as i32, c.mods | 0x4000, c.vk) != 0 {
+                        "active".to_string()
+                    } else {
+                        crate::util::log(format!("hotkey {text} ({label}) is taken by another program or Windows"));
+                        "in use by another program".to_string()
+                    }
+                }
+                Err(e) => e,
+            };
+            hotkeys::set_status(action, &st);
+        }
+    }
+}
+
+fn set_tip(hwnd: HWND) {
+    let Some(app) = APP.get() else { return };
+    let (np, playing) = app.player.now_playing();
+    let tip = match np {
+        Some(t) => format!("{}{}", if playing { "" } else { "Paused: " }, t),
+        None => "YTM Lite".to_string(),
+    };
+    unsafe {
+        let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+        nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+        nid.hWnd = hwnd;
+        nid.uID = 1;
+        nid.uFlags = NIF_TIP;
+        for (i, c) in tip.encode_utf16().take(120).enumerate() {
+            nid.szTip[i] = c;
+        }
+        Shell_NotifyIconW(NIM_MODIFY, &nid);
+    }
+}
 
 fn w(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -51,20 +137,38 @@ fn remove_icon(hwnd: HWND) {
 }
 
 fn show_menu(hwnd: HWND) {
+    let Some(app) = APP.get() else { return };
+    let (np, playing) = app.player.now_playing();
+    let key = |a: &str| {
+        let k = crate::util::lock(&app.cfg).hotkey(a);
+        if k.is_empty() { String::new() } else { format!("\t{k}") }
+    };
     unsafe {
         let menu = CreatePopupMenu();
-        let items: [(usize, &str); 8] = [
-            (ID_OPEN, "Open player"),
-            (ID_PAIR, "Pair phone (QR code)"),
-            (ID_PLAY, "Play / Pause"),
-            (ID_NEXT, "Next"),
-            (ID_PREV, "Previous"),
-            (ID_RESET, "Reset phone pairing"),
-            (ID_UPDATE, "Update yt-dlp now"),
-            (ID_LOG, "Open log"),
+        let head = np.map(|t| t.chars().take(60).collect::<String>()).unwrap_or_else(|| "Nothing playing".into());
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, ID_NOW, w(&head).as_ptr());
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        let items: Vec<(usize, String)> = vec![
+            (ID_PLAY, format!("{}{}", if playing { "Pause" } else { "Play" }, key("play_pause"))),
+            (ID_NEXT, format!("Next{}", key("next"))),
+            (ID_PREV, format!("Previous{}", key("prev"))),
+            (ID_VOLUP, format!("Volume up{}", key("vol_up"))),
+            (ID_VOLDN, format!("Volume down{}", key("vol_down"))),
+            (ID_MUTE, format!("Mute{}", key("mute"))),
         ];
         for (id, label) in items {
-            AppendMenuW(menu, MF_STRING, id, w(label).as_ptr());
+            AppendMenuW(menu, MF_STRING, id, w(&label).as_ptr());
+        }
+        AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
+        let more: [(usize, String); 5] = [
+            (ID_OPEN, format!("Open player{}", key("show"))),
+            (ID_KEYS, "Keyboard shortcuts...".into()),
+            (ID_PAIR, "Pair phone (QR code)".into()),
+            (ID_UPDATE, "Update yt-dlp now".into()),
+            (ID_LOG, "Open log".into()),
+        ];
+        for (id, label) in more {
+            AppendMenuW(menu, MF_STRING, id, w(&label).as_ptr());
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
         AppendMenuW(menu, MF_STRING, ID_QUIT, w("Quit").as_ptr());
@@ -86,6 +190,28 @@ fn do_command(hwnd: HWND, id: usize) {
     match id {
         ID_OPEN => ui::show(None),
         ID_PAIR => ui::show(Some(4)),
+        ID_KEYS => ui::show(Some(5)),
+        ID_TOGGLE => ui::toggle(),
+        ID_VOLUP | ID_VOLDN => {
+            let a = app.clone();
+            let up = id == ID_VOLUP;
+            spawn(Box::new(move || {
+                let v = a.player.volume();
+                a.player.set_volume(if up { v + 5 } else { v - 5 });
+            }));
+        }
+        ID_MUTE => {
+            let a = app.clone();
+            spawn(Box::new(move || {
+                let v = a.player.volume();
+                if v > 0 {
+                    PREMUTE.store(v, SeqCst);
+                    a.player.set_volume(0);
+                } else {
+                    a.player.set_volume(PREMUTE.load(SeqCst).max(20));
+                }
+            }));
+        }
         ID_PLAY => {
             let a = app.clone();
             spawn(Box::new(move || a.player.toggle()));
@@ -124,6 +250,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             match (lp as u32) & 0xFFFF {
                 WM_RBUTTONUP | WM_CONTEXTMENU => show_menu(hwnd),
                 WM_LBUTTONUP => do_command(hwnd, ID_OPEN),
+                WM_MBUTTONUP => do_command(hwnd, ID_PLAY), // middle click = play / pause
                 _ => {}
             }
             0
@@ -133,13 +260,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             0
         }
         WM_HOTKEY => {
-            let id = match wp {
+            let id = match wp as i32 {
                 1 => ID_PLAY,
                 2 => ID_NEXT,
                 3 => ID_PREV,
+                n if n >= HK_BASE => hotkeys::ACTIONS.get((n - HK_BASE) as usize).map(|a| action_id(a.0)).unwrap_or(0),
                 _ => 0,
             };
             do_command(hwnd, id);
+            0
+        }
+        WM_RELOAD_KEYS => {
+            register_hotkeys(hwnd);
+            0
+        }
+        WM_TIMER => {
+            if wp == TIMER_TIP {
+                set_tip(hwnd);
+            }
             0
         }
         WM_DESTROY => {
@@ -172,9 +310,9 @@ pub fn spawn(app: Arc<App>) {
             return;
         }
         add_icon(hwnd);
-        RegisterHotKey(hwnd, 1, 0, VK_MEDIA_PLAY_PAUSE as u32);
-        RegisterHotKey(hwnd, 2, 0, VK_MEDIA_NEXT_TRACK as u32);
-        RegisterHotKey(hwnd, 3, 0, VK_MEDIA_PREV_TRACK as u32);
+        HWND_ATOM.store(hwnd as isize, SeqCst);
+        register_hotkeys(hwnd);
+        SetTimer(hwnd, TIMER_TIP, 2000, None); // tooltip shows what is playing
         let mut msg: MSG = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

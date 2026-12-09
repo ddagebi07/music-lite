@@ -2,6 +2,7 @@
 
 mod auth;
 mod config;
+mod hotkeys;
 #[cfg(target_os = "macos")]
 mod mac;
 mod ops;

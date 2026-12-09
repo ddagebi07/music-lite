@@ -661,6 +661,18 @@ impl Player {
         let _ = self.command(vec![json!("seek"), json!(pos.max(0.0)), json!("absolute")]);
     }
 
+    pub fn volume(&self) -> i64 {
+        lock(&self.st).volume
+    }
+
+    /// (title - artist, is playing) without touching mpv; used for the tray tooltip.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn now_playing(&self) -> (Option<String>, bool) {
+        let s = lock(&self.st);
+        let t = s.idx.and_then(|i| s.queue.get(i)).map(|t| if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.title, t.artist) });
+        (t, s.alive && !s.idle && !s.paused && !s.loading)
+    }
+
     pub fn set_volume(&self, v: i64) -> i64 {
         let v = v.clamp(0, 100);
         lock(&self.st).volume = v;

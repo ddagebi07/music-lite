@@ -24,6 +24,7 @@ main{flex:1;overflow-y:auto;padding:0 10px 10px}
 .pill{background:var(--card);border:0;color:var(--fg);padding:9px 14px;border-radius:18px;font-size:14px}
 .pill.pri{background:var(--acc)}
 .bar{display:flex;gap:8px;padding:6px 0;flex-wrap:wrap;align-items:center}
+#net{background:#3a1d1d;color:#ffb4b4;font-size:13px;text-align:center;padding:6px 10px}
 .msg{color:var(--dim);text-align:center;padding:24px 10px}.err{color:#ff8a8a}
 h3{margin:12px 4px 4px;font-size:13px;color:var(--dim);font-weight:600}
 footer{background:var(--card);padding:10px 14px max(10px,env(safe-area-inset-bottom));border-top:1px solid #26262e}
@@ -40,12 +41,13 @@ input[type=range]{flex:1;accent-color:var(--acc);height:28px}
 </style></head><body>
 <header><input id="q" type="search" placeholder="Search songs, artists, or paste a playlist link" autocomplete="off" enterkeyhint="search"></header>
 <div class="tabs"><button id="tS" class="on">Search</button><button id="tQ">Queue</button><button id="tL">Playlists</button></div>
+<div id="net" hidden></div>
 <main id="main"></main>
 <footer>
- <div class="np"><div id="art" class="ph"></div><div class="meta"><div class="t" id="nt">Nothing playing</div><div class="a" id="na"></div></div><button class="btn" id="bl" title="Lock-screen controls">🔒</button></div>
+ <div class="np"><div id="art" class="ph"></div><div class="meta"><div class="t" id="nt">Nothing playing</div><div class="a" id="na"></div></div><button class="btn" id="bl" title="Lock-screen controls" aria-label="Lock-screen controls"></button></div>
  <div class="seek"><span id="p0">0:00</span><input id="seek" type="range" min="0" max="1" step="1" value="0"><span id="p1">0:00</span></div>
- <div class="ctrl"><button class="btn" id="bp">⏮</button><button class="btn play" id="bt">▶</button><button class="btn" id="bn">⏭</button></div>
- <div class="vol">🔈<input id="vol" type="range" min="0" max="100" step="1" value="70">🔊</div>
+ <div class="ctrl"><button class="btn" id="bp" aria-label="Previous"></button><button class="btn play" id="bt" aria-label="Play or pause"></button><button class="btn" id="bn" aria-label="Next"></button></div>
+ <div class="vol"><span id="vi"></span><input id="vol" type="range" min="0" max="100" step="1" value="70" aria-label="Volume"></div>
 </footer>
 <div id="ov"><div id="sheet"></div></div>
 <script>
@@ -67,7 +69,12 @@ const run=(p,b,after)=>api(p,b).then(j=>{msg="";poll();if(after)return after(j)}
 const cmd=(a,v)=>run("/api/cmd",{a,v});
 function flash(t){msg=t;render()}
 function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
-function btn(label,fn,cls){const b=el("button",cls||"pill",label);b.onclick=e=>{e.stopPropagation();fn()};return b}
+// Inline SVG icons (no emoji: they render differently on every phone)
+const IC={prev:'<path d="M6 5v14M19 5L9 12l10 7z"/>',next:'<path d="M18 5v14M5 5l10 7-10 7z"/>',play:'<path d="M7 4l13 8-13 8z"/>',
+  pause:'<path d="M7 5v14M17 5v14"/>',plus:'<path d="M12 5v14M5 12h14"/>',x:'<path d="M6 6l12 12M18 6L6 18"/>',list:'<path d="M4 7h16M4 12h16M4 17h10"/>',
+  lock:'<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V8a4 4 0 018 0v3"/>',vol:'<path d="M4 9v6h4l5 4V5L8 9zM17 8a5 5 0 010 8"/>'};
+const ic=n=>'<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+IC[n]+'</svg>';
+function btn(label,fn,cls){const b=el("button",cls||"pill");if(label[0]==="@"){b.innerHTML=ic(label.slice(1));b.setAttribute("aria-label",label.slice(1))}else b.textContent=label;b.onclick=e=>{e.stopPropagation();fn()};return b}
 function row(t,cur,tap,sides){
   const r=el("div","row"+(cur?" cur":""));
   if(t.i){const im=el("img");im.loading="lazy";im.referrerPolicy="no-referrer";im.src=t.i;r.append(im)}else r.append(el("div","ph"));
@@ -78,7 +85,7 @@ function row(t,cur,tap,sides){
 async function pick(tracks){
   try{lists=(await api("/api/playlists")).lists}catch(e){return flash(e.message)}
   const sh=$("sheet");sh.textContent="";sh.append(el("h3",null,"Add to playlist"));
-  sh.append(btn("＋ New playlist…",async()=>{const n=prompt("Playlist name");if(!n)return;
+  sh.append(btn("New playlist",async()=>{const n=prompt("Playlist name");if(!n)return;
     try{await api("/api/playlists",{name:n,tracks});flash("Playlist created.")}catch(e){flash(e.message)}$("ov").classList.remove("on")},"pill pri"));
   lists.forEach(l=>sh.append(row({name:l.name,sub:l.count+" tracks",i:l.thumb},false,async()=>{
     try{const r=await api("/api/playlists/"+l.id+"/add",{tracks});flash(r.added?"Added.":"Already in that playlist.")}catch(e){flash(e.message)}
@@ -93,23 +100,23 @@ function render(){
   if(tab==="S"){
     if(!results.length)main.append(el("div","msg",'Search for a song or artist, or paste a playlist link.'));
     results.forEach((t,i)=>main.append(row(t,false,()=>run("/api/play",{tracks:results.slice(i,i+50),start:0}),[
-      ["＋",()=>run("/api/enqueue",{track:t})],["☰",()=>pick([t])]])))
+      ["@plus",()=>run("/api/enqueue",{track:t})],["@list",()=>pick([t])]])))
   }else if(tab==="Q"){
     const top=el("div","small");const lab=el("label");const cb=el("input");cb.type="checkbox";cb.checked=!!S.radio;
     cb.onchange=()=>cmd("radio",cb.checked);lab.append(cb,document.createTextNode("Keep playing similar songs"));
     top.append(lab,btn("Save as playlist",()=>{const n=prompt("Playlist name","Saved queue");if(n)run("/api/playlists",{name:n,from_queue:true},()=>flash("Queue saved as a playlist."))}),btn("Clear",()=>cmd("clear")));main.append(top);
     if(!S.queue.length)main.append(el("div","msg","Queue is empty."));
-    S.queue.forEach((t,i)=>main.append(row(t,i===S.idx,()=>cmd("jump",i),[["☰",()=>pick([t])],["✕",()=>cmd("remove",i)]])))
+    S.queue.forEach((t,i)=>main.append(row(t,i===S.idx,()=>cmd("jump",i),[["@list",()=>pick([t])],["@x",()=>cmd("remove",i)]])))
   }else renderLists(main)}
 async function loadLists(){try{lists=(await api("/api/playlists")).lists}catch(e){msg=e.message}render()}
 function renderLists(main){
   if(detail){
-    const d=detail;main.append(btn("← Back",()=>{detail=null;loadLists()}));
+    const d=detail;main.append(btn("Back",()=>{detail=null;loadLists()}));
     main.append(el("h3",null,d.title+" · "+d.tracks.length+" tracks"));
     const bar=el("div","bar");
     const body=(extra)=>({...extra,id:d.id});
-    bar.append(btn("▶ Play",()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",body({shuffle:false})),"pill pri"),
-      btn("🔀 Shuffle",()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",body({shuffle:true}))),
+    bar.append(btn("Play",()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",body({shuffle:false})),"pill pri"),
+      btn("Shuffle",()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",body({shuffle:true}))),
       btn("Add to queue",()=>d.local?run("/api/playlists/"+d.id+"/enqueue",{}):run("/api/enqueue",{tracks:d.tracks.slice(0,200)})));
     if(d.local){
       bar.append(btn("Rename",()=>{const n=prompt("New name",d.title);if(n)run("/api/playlists/"+d.id+"/rename",{name:n},()=>{d.title=n;render()})}),
@@ -117,8 +124,8 @@ function renderLists(main){
     }else bar.append(btn("Save to my playlists",()=>run("/api/yt/import",{id:d.id},()=>flash("Saved."))));
     main.append(bar);
     d.tracks.forEach((t,i)=>main.append(row(t,false,()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",{id:d.id,start:i}),
-      d.local?[["＋",()=>run("/api/enqueue",{track:t})],["✕",()=>run("/api/playlists/"+d.id+"/remove",{i},async()=>{detail=await openLocal(d.id);render()})]]
-             :[["＋",()=>run("/api/enqueue",{track:t})],["☰",()=>pick([t])]])));
+      d.local?[["@plus",()=>run("/api/enqueue",{track:t})],["@x",()=>run("/api/playlists/"+d.id+"/remove",{i},async()=>{detail=await openLocal(d.id);render()})]]
+             :[["@plus",()=>run("/api/enqueue",{track:t})],["@list",()=>pick([t])]])));
     return}
   const nb=el("div","bar");const ni=el("input");ni.type="text";ni.placeholder="New playlist name";
   nb.append(ni,btn("Create",()=>{if(ni.value.trim())api("/api/playlists",{name:ni.value}).then(loadLists).catch(e=>flash(e.message))}));main.append(nb);
@@ -142,7 +149,7 @@ function paint(){
   $("nt").textContent=S.error&&!t?S.error:(t?t.t:"Nothing playing");
   $("na").textContent=S.error&&t?S.error:(t?t.a:(S.alive===false?"Player engine starting…":""));
   $("art").replaceWith(Object.assign(t&&t.i?Object.assign(el("img"),{src:t.i,referrerPolicy:"no-referrer"}):el("div"),{id:"art",className:"ph"}));
-  $("bt").textContent=S.playing?"⏸":(S.loading?"…":"▶");
+  if(S.loading)$("bt").textContent="...";else $("bt").innerHTML=ic(S.playing?"pause":"play");
   if(!dragging){$("seek").max=Math.max(1,S.dur||1);$("seek").value=S.pos||0;$("p0").textContent=fmt(S.pos)}
   $("p1").textContent=fmt(S.dur);
   if(!volDrag)$("vol").value=S.vol??70;
@@ -171,11 +178,15 @@ function setMs(on){
 $("bl").onclick=()=>{setMs(!ms);flash(ms?"Lock-screen controls on (a silent sound plays on this phone).":"Lock-screen controls off.")};
 async function poll(){
   try{const j=await api("/api/state?qv="+qver);if(!j.queue)j.queue=S.queue;else qver=j.qver;
-    const was=S;S=j;if(msg&&/Not paired|Searching/.test(msg)===false&&false){}paint();
+    const was=S;S=j;$("net").hidden=true;const f=fails;fails=0;if(f>3)setTimeout(()=>loop(),0);paint();
     if(tab==="Q"&&(j.qver!==was.qver||j.idx!==was.idx||j.radio!==was.radio))render();
     if(tab==="L"&&was.signed_in!==j.signed_in)render()}
-  catch(e){msg=e.message;render()}}
-let timer=null;function loop(){clearInterval(timer);if(!document.hidden){poll();timer=setInterval(poll,1000)}}
+  catch(e){ // keep the page; the PC may just be asleep or on a new IP. Retrying forever, with backoff.
+    fails++;const n=$("net");n.hidden=false;
+    n.textContent=/Not paired/.test(e.message)?e.message:"Can't reach the PC. Retrying... (same Wi-Fi? PC awake?)";
+    if(fails>3)loop(Math.min(10000,1000*fails))}}
+let timer=null,fails=0;function loop(ms){clearInterval(timer);if(!document.hidden){poll();timer=setInterval(poll,typeof ms==="number"?ms:1000)}}
+addEventListener("online",()=>loop());
 document.addEventListener("visibilitychange",loop);
 const setTab=t=>{tab=t;$("tS").className=t==="S"?"on":"";$("tQ").className=t==="Q"?"on":"";$("tL").className=t==="L"?"on":"";msg="";t==="L"?loadLists():render()};
 $("tS").onclick=()=>setTab("S");$("tQ").onclick=()=>setTab("Q");$("tL").onclick=()=>setTab("L");
@@ -187,5 +198,6 @@ $("seek").oninput=e=>{dragging=true;$("p0").textContent=fmt(e.target.value)};
 $("seek").onchange=e=>{dragging=false;cmd("seek",+e.target.value)};
 $("vol").oninput=()=>{volDrag=true};$("vol").onchange=e=>{volDrag=false;cmd("volume",+e.target.value)};
 $("bl").style.opacity=.45;if(localStorage.getItem("ytm_ms")==="1")document.addEventListener("click",()=>{if(!ms)setMs(true)},{once:true});
+$("bp").innerHTML=ic("prev");$("bn").innerHTML=ic("next");$("bl").innerHTML=ic("lock");$("vi").innerHTML=ic("vol");
 render();loop();
 </script></body></html>

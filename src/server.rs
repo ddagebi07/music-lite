@@ -40,38 +40,65 @@ pub fn qr_modules(text: &str) -> Option<(usize, Vec<bool>)> {
     Some((w, q.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect()))
 }
 
+/// The phone address must never move: the port is the configured one and nothing else. If it is
+/// still taken (e.g. the previous instance is exiting), keep retrying in the background instead of
+/// silently picking another port, which would break every paired phone.
 pub fn spawn(app: Arc<App>) -> Result<(), String> {
-    let base = lock(&app.cfg).port;
-    let mut server = None;
-    for p in base..base.saturating_add(10) {
-        if let Ok(s) = Server::http(("0.0.0.0", p)) {
-            app.port.store(p, SeqCst);
-            server = Some(s);
-            break;
-        }
-    }
-    let server = Arc::new(server.ok_or("no free port for the remote server")?);
-    log(format!("remote server on port {}", app.port.load(SeqCst)));
-    for n in 0..4 {
-        let (srv, app) = (server.clone(), app.clone());
-        std::thread::Builder::new()
-            .name(format!("http-{n}"))
-            .spawn(move || {
-                for rq in srv.incoming_requests() {
-                    let app = app.clone();
-                    // a panic in one request must never take the worker (or the app) down
-                    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || handle(&app, rq)));
+    let port = lock(&app.cfg).port;
+    app.port.store(port, SeqCst);
+    std::thread::Builder::new()
+        .name("http-bind".into())
+        .spawn(move || {
+            let mut warned = false;
+            let server = loop {
+                match Server::http(("0.0.0.0", port)) {
+                    Ok(s) => break Arc::new(s),
+                    Err(e) => {
+                        if !warned {
+                            log(format!("remote server: port {port} busy ({e}); retrying until it is free"));
+                            warned = true;
+                        }
+                        std::thread::sleep(std::time::Duration::from_secs(3));
+                    }
                 }
-            })
-            .map_err(|e| e.to_string())?;
-    }
+            };
+            log(format!("remote server on port {port}"));
+            for n in 0..4 {
+                let (srv, app) = (server.clone(), app.clone());
+                std::thread::Builder::new()
+                    .name(format!("http-{n}"))
+                    .spawn(move || {
+                        for rq in srv.incoming_requests() {
+                            let app = app.clone();
+                            // a panic in one request must never take the worker (or the app) down
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || handle(&app, rq)));
+                        }
+                    })
+                    .ok();
+            }
+        })
+        .map_err(|e| e.to_string())?;
     Ok(())
 }
 
+/// This PC's name as the phone can use it instead of an IP (survives DHCP changes).
+pub fn host_name() -> Option<String> {
+    let n = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| {
+            let o = std::process::Command::new("hostname").output().ok()?;
+            String::from_utf8(o.stdout).ok()
+        })?;
+    let n = n.trim().trim_end_matches(".local").to_string();
+    (!n.is_empty() && n.len() < 64 && n.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')).then_some(n)
+}
+
 fn host_ok(host: &str) -> bool {
-    // Only IP literals / localhost / mDNS names: blocks DNS-rebinding attacks from web pages.
+    // Only IP literals, localhost, mDNS names and single-label LAN names (this PC's name): a public
+    // domain always has a dot, so this still blocks DNS-rebinding attacks from web pages.
     let h = if host.starts_with('[') { host.split(']').next().unwrap_or("") } else { host.split(':').next().unwrap_or("") };
-    h == "localhost" || h.ends_with(".local") || h.starts_with('[') || h.parse::<std::net::Ipv4Addr>().is_ok()
+    h == "localhost" || h.ends_with(".local") || (!h.is_empty() && !h.contains('.') && h.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')) || h.starts_with('[') || h.parse::<std::net::Ipv4Addr>().is_ok()
 }
 
 fn json_resp(code: u16, v: Value) -> Response<std::io::Cursor<Vec<u8>>> {

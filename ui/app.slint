@@ -36,6 +36,7 @@ component Field inherits Rectangle {
     in property <string> placeholder-text;
     in-out property <string> text <=> input.text;
     callback accepted(string);
+    callback edited(string);
     height: 36px;
     horizontal-stretch: 1;
     border-radius: G.radius;
@@ -46,10 +47,12 @@ component Field inherits Rectangle {
         x: 10px; width: parent.width - 20px; height: parent.height - 2px;
         vertical-alignment: center; font-size: 13px; color: G.fg; single-line: true;
         accepted => { root.accepted(self.text); }
+        edited => { root.edited(self.text); }
     }
     if input.text == "" : Text { x: 10px; text: root.placeholder-text; vertical-alignment: center; font-size: 13px; color: G.muted; overflow: elide; width: parent.width - 20px; }
 }
 
+export struct KeyRow { name: string, state: string }
 export struct Row { id: string, title: string, sub: string, cur: bool, head: bool }
 
 component TabBtn inherits Rectangle {
@@ -141,6 +144,12 @@ export component MainWindow inherits Window {
     in-out property <string> cookie-text;
     in property <image> qr;
     in property <string> pair-url;
+    in property <string> pair-alt;
+    in property <[KeyRow]> keys;
+    in-out property <[string]> key-edit;
+    in property <string> keys-note;
+    callback keys-apply();
+    callback keys-reset();
 
     in property <string> np-title;
     in property <string> np-sub;
@@ -193,6 +202,7 @@ export component MainWindow inherits Window {
             TabBtn { text: "Playlists"; active: root.tab == 2; clicked => { root.tab = 2; root.tab-changed(2); } }
             TabBtn { text: "Account"; active: root.tab == 3; clicked => { root.tab = 3; root.tab-changed(3); } }
             TabBtn { text: "Phone"; active: root.tab == 4; clicked => { root.tab = 4; root.tab-changed(4); } }
+            TabBtn { text: "Keys"; active: root.tab == 5; clicked => { root.tab = 5; root.tab-changed(5); } }
         }
         Rectangle { height: 1px; background: G.border; }
         Rectangle {
@@ -276,7 +286,7 @@ export component MainWindow inherits Window {
                 padding: 10px; spacing: 8px;
                 HorizontalLayout {
                     spacing: 8px;
-                    Btn { text: "← Back"; clicked => { root.pl-back(); } }
+                    Btn { text: "Back"; clicked => { root.pl-back(); } }
                     VerticalLayout {
                         horizontal-stretch: 1; alignment: center;
                         Text { text: root.pl-title; overflow: elide; font-size: 17px; font-weight: 700; color: G.fg; }
@@ -344,7 +354,25 @@ export component MainWindow inherits Window {
                     }
                 }
                 Text { text: root.pair-url; wrap: word-wrap; font-size: 12px; color: G.muted; }
+                Text { text: root.pair-alt; wrap: word-wrap; font-size: 12px; color: G.muted; }
+                Text { text: "The address and pairing code are saved and stay the same after restarts. Only 'Reset pairing' changes the code."; wrap: word-wrap; font-size: 12px; color: G.muted; }
                 HorizontalLayout { alignment: start; Btn { text: "Reset pairing (invalidates old phones)"; clicked => { root.reset-pairing(); } } }
+            }
+            if root.tab == 5 : VerticalLayout {
+                padding: 16px; spacing: 10px; alignment: start;
+                Text { text: "Keyboard shortcuts"; font-size: 20px; font-weight: 700; color: G.fg; }
+                Text { text: "Work everywhere in Windows, even while this window is closed. Examples: Ctrl+Alt+Space, Win+ScrollLock, Win+Pause, Shift+F9. Leave empty to disable. Media keys on your keyboard always work."; wrap: word-wrap; color: G.muted; }
+                for k[i] in root.keys : HorizontalLayout {
+                    spacing: 10px; height: 36px;
+                    Text { text: k.name; width: 190px; vertical-alignment: center; color: G.fg; }
+                    Field { text: root.key-edit[i]; edited(t) => { root.key-edit[i] = t; } accepted(t) => { root.key-edit[i] = t; root.keys-apply(); } }
+                    Text { text: k.state; width: 170px; vertical-alignment: center; font-size: 12px; color: k.state == "active" ? G.muted : G.fg; overflow: elide; }
+                }
+                Text { text: root.keys-note; wrap: word-wrap; font-size: 12px; color: G.muted; }
+                HorizontalLayout { alignment: start; spacing: 8px;
+                    Btn { text: "Apply"; primary: true; clicked => { root.keys-apply(); } }
+                    Btn { text: "Restore defaults"; clicked => { root.keys-reset(); } }
+                }
             }
         }
 
