@@ -1,0 +1,23 @@
+name: build-windows
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --release
+      - run: cargo build --release
+      - run: |
+          mkdir dist
+          copy target\release\ytm-lite.exe dist\
+          copy setup.ps1 dist\
+          copy README.md dist\
+      - uses: actions/upload-artifact@v4
+        with: { name: ytm-lite-windows, path: dist }
+  build-mac:
+    runs-on: macos-14   # Apple Silicon runner
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./build-mac.sh
+      - uses: actions/upload-artifact@v4
+        with: { name: ytm-lite-mac-arm64, path: dist-mac/YTM-Lite-mac-arm64.zip }

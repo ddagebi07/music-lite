@@ -1,0 +1,413 @@
+import { ListView, TextEdit, CheckBox, Palette } from "std-widgets.slint";
+
+// Design tokens, Geist-like: monochrome, hairline borders, 6px radius, blue only for focus.
+global G {
+    out property <bool> dark: Palette.color-scheme == ColorScheme.dark;
+    out property <color> bg: dark ? #000000 : #ffffff;
+    out property <color> surface: dark ? #0a0a0a : #fafafa;
+    out property <color> border: dark ? #2e2e2e : #eaeaea;
+    out property <color> border-strong: dark ? #454545 : #c9c9c9;
+    out property <color> fg: dark ? #ededed : #171717;
+    out property <color> muted: dark ? #a1a1a1 : #666666;
+    out property <color> hover: dark ? #1a1a1a : #f2f2f2;
+    out property <color> selected: dark ? #232323 : #ebebeb;
+    out property <color> focus: #0070f3;
+    out property <length> radius: 6px;
+}
+
+component Btn inherits Rectangle {
+    in property <string> text;
+    in property <bool> primary;
+    callback clicked();
+    min-width: max(64px, label.preferred-width + 24px);
+    height: 32px;
+    border-radius: G.radius;
+    border-width: root.primary ? 0px : 1px;
+    border-color: touch.has-hover ? G.border-strong : G.border;
+    background: root.primary ? (touch.has-hover ? (G.dark ? #ffffff : #333333) : G.fg) : (touch.has-hover ? G.hover : G.bg);
+    label := Text {
+        text: root.text; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; font-weight: 500;
+        color: root.primary ? G.bg : G.fg;
+    }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component Field inherits Rectangle {
+    in property <string> placeholder-text;
+    in-out property <string> text <=> input.text;
+    callback accepted(string);
+    height: 36px;
+    horizontal-stretch: 1;
+    border-radius: G.radius;
+    border-width: 1px;
+    border-color: input.has-focus ? G.focus : G.border;
+    background: G.bg;
+    input := TextInput {
+        x: 10px; width: parent.width - 20px; height: parent.height - 2px;
+        vertical-alignment: center; font-size: 13px; color: G.fg; single-line: true;
+        accepted => { root.accepted(self.text); }
+    }
+    if input.text == "" : Text { x: 10px; text: root.placeholder-text; vertical-alignment: center; font-size: 13px; color: G.muted; overflow: elide; width: parent.width - 20px; }
+}
+
+export struct Row { id: string, title: string, sub: string, cur: bool, head: bool }
+
+component TabBtn inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    callback clicked();
+    horizontal-stretch: 1;
+    height: 38px;
+    background: touch.has-hover ? G.hover : transparent;
+    Text { text: root.text; horizontal-alignment: center; vertical-alignment: center; font-size: 13px; color: root.active ? G.fg : G.muted; font-weight: root.active ? 600 : 400; }
+    Rectangle { y: parent.height - 2px; height: 2px; background: root.active ? G.fg : transparent; }
+    touch := TouchArea { clicked => { root.clicked(); } }
+}
+
+component RowItem inherits Rectangle {
+    in property <Row> item;
+    in property <string> a1;
+    in property <string> a2;
+    callback activate();
+    callback act1();
+    callback act2();
+    height: item.head ? 34px : 46px;
+    background: item.head ? transparent : (item.cur ? G.selected : (touch.has-hover ? G.hover : transparent));
+    touch := TouchArea { clicked => { if (!root.item.head) { root.activate(); } } }
+    if item.head : Text {
+        x: 10px; text: item.title; font-weight: 700; font-size: 13px; vertical-alignment: center;
+        color: G.muted;
+    }
+    if !item.head : HorizontalLayout {
+        padding-left: 10px; padding-right: 6px; spacing: 6px;
+        VerticalLayout {
+            alignment: center; horizontal-stretch: 1;
+            Text { text: item.title; overflow: elide; font-weight: item.cur ? 700 : 400; color: G.fg; }
+            Text { text: item.sub; overflow: elide; font-size: 12px; color: G.muted; }
+        }
+        if root.a1 != "" : Btn { text: root.a1; y: 7px; height: 32px; clicked => { root.act1(); } }
+        if root.a2 != "" : Btn { text: root.a2; y: 7px; height: 32px; clicked => { root.act2(); } }
+    }
+}
+
+component Bar inherits Rectangle {
+    in property <float> value;     // 0..1
+    callback released(float);
+    height: 22px;
+    property <float> shown: touch.pressed ? clamp(touch.mouse-x / root.width, 0, 1) : clamp(root.value, 0, 1);
+    Rectangle { x: 0px; y: parent.height / 2 - 2px; width: parent.width; height: 4px; border-radius: 2px; background: G.border-strong; }
+    Rectangle { x: 0px; y: parent.height / 2 - 2px; height: 4px; border-radius: 2px; width: parent.width * root.shown; background: G.fg; }
+    Rectangle { y: parent.height / 2 - 7px; width: 14px; height: 14px; border-radius: 7px; x: root.width * root.shown - 7px; background: G.fg; }
+    touch := TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                root.released(clamp(self.mouse-x / root.width, 0, 1));
+            }
+        }
+    }
+}
+
+export component MainWindow inherits Window {
+    title: "YTM Lite";
+    min-width: 600px;
+    min-height: 520px;
+    preferred-width: 920px;
+    preferred-height: 680px;
+    background: G.bg;
+    default-font-family: "Geist";   // falls back to the system UI font when Geist is not installed
+
+    in-out property <int> tab;                 // 0 search, 1 queue, 2 playlists, 3 account, 4 phone
+    in-out property <string> status;
+    in property <bool> busy;
+
+    in property <[Row]> results;
+    in property <[Row]> queue;
+    in property <[Row]> pl-rows;               // playlists tab, list view
+    in property <[Row]> pl-tracks;             // playlists tab, detail view
+    in property <[Row]> picker-rows;
+    in-out property <int> pl-view;             // 0 = lists, 1 = detail
+    in property <string> pl-title;
+    in property <string> pl-info;
+    in property <bool> pl-local;               // detail shows a local playlist
+    in-out property <string> new-name;
+    in-out property <string> link-text;
+    in-out property <string> rename-text;
+    in-out property <string> queue-name;
+    in-out property <bool> radio;
+    in-out property <bool> picker-open;
+    in-out property <string> picker-name;
+    in property <bool> signed-in;
+    in property <string> account-text;
+    in-out property <string> cookie-text;
+    in property <image> qr;
+    in property <string> pair-url;
+
+    in property <string> np-title;
+    in property <string> np-sub;
+    in property <bool> playing;
+    in property <float> pos;
+    in property <float> dur;
+    in-out property <float> volume: 70;
+
+    callback search(string);
+    callback result-play(int);
+    callback result-queue(int);
+    callback result-add(int);
+    callback queue-jump(int);
+    callback queue-remove(int);
+    callback queue-add(int);
+    callback queue-clear();
+    callback queue-save(string);
+    callback radio-toggled(bool);
+    callback pl-open(int);
+    callback pl-back();
+    callback pl-create(string);
+    callback pl-open-link(string);
+    callback pl-load-library();
+    callback pl-play(bool);
+    callback pl-enqueue();
+    callback pl-import();
+    callback pl-delete();
+    callback pl-rename(string);
+    callback pl-track-play(int);
+    callback pl-track-queue(int);
+    callback pl-track-add(int);
+    callback pl-track-remove(int);
+    callback picker-choose(int);
+    callback picker-create(string);
+    callback login-browser(string);
+    callback login-import(string);
+    callback logout();
+    callback reset-pairing();
+    callback tab-changed(int);
+    callback toggle();
+    callback next();
+    callback prev();
+    callback seek(float);
+    callback set-volume(float);
+
+    VerticalLayout {
+        HorizontalLayout {
+            TabBtn { text: "Search"; active: root.tab == 0; clicked => { root.tab = 0; root.tab-changed(0); } }
+            TabBtn { text: "Queue"; active: root.tab == 1; clicked => { root.tab = 1; root.tab-changed(1); } }
+            TabBtn { text: "Playlists"; active: root.tab == 2; clicked => { root.tab = 2; root.tab-changed(2); } }
+            TabBtn { text: "Account"; active: root.tab == 3; clicked => { root.tab = 3; root.tab-changed(3); } }
+            TabBtn { text: "Phone"; active: root.tab == 4; clicked => { root.tab = 4; root.tab-changed(4); } }
+        }
+        Rectangle { height: 1px; background: G.border; }
+        Rectangle {
+            height: 28px;
+            background: (root.status != "" || root.busy) ? G.hover : transparent;
+            Text { x: 10px; width: parent.width - 20px; text: root.busy && root.status == "" ? "Working…" : root.status; overflow: elide; vertical-alignment: center; color: G.fg; }
+            Timer { interval: 7s; running: root.status != "" && !root.busy; triggered => { root.status = ""; } }
+        }
+
+        // ------------------------------------------------ content
+        Rectangle {
+            vertical-stretch: 1;
+
+            if root.tab == 0 : VerticalLayout {
+                padding: 10px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    search-input := Field { placeholder-text: "Search songs, artists — or paste a playlist link"; accepted(t) => { root.search(t); } }
+                    Btn { text: "Search"; primary: true; clicked => { root.search(search-input.text); } }
+                }
+                if root.results.length == 0 : Text {
+                    text: "Search YouTube Music. Click a result to play it; the rest of the results follow.";
+                    color: G.muted; wrap: word-wrap; vertical-alignment: top;
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for r[i] in root.results : RowItem {
+                        item: r; a1: "+ Queue"; a2: "+ List";
+                        activate => { root.result-play(i); }
+                        act1 => { root.result-queue(i); }
+                        act2 => { root.result-add(i); }
+                    }
+                }
+            }
+
+            if root.tab == 1 : VerticalLayout {
+                padding: 10px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    CheckBox { text: "Keep playing similar songs when the queue ends"; checked: root.radio; toggled => { root.radio-toggled(self.checked); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Btn { text: "Clear"; clicked => { root.queue-clear(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field { placeholder-text: "Save this queue as a playlist named…"; text <=> root.queue-name; accepted(t) => { root.queue-save(t); } }
+                    Btn { text: "Save queue"; clicked => { root.queue-save(root.queue-name); } }
+                }
+                if root.queue.length == 0 : Text { text: "The queue is empty."; color: G.muted; }
+                ListView {
+                    vertical-stretch: 1;
+                    for r[i] in root.queue : RowItem {
+                        item: r; a1: "Remove"; a2: "+ List";
+                        activate => { root.queue-jump(i); }
+                        act1 => { root.queue-remove(i); }
+                        act2 => { root.queue-add(i); }
+                    }
+                }
+            }
+
+            if root.tab == 2 && root.pl-view == 0 : VerticalLayout {
+                padding: 10px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field { placeholder-text: "New playlist name"; text <=> root.new-name; accepted(t) => { root.pl-create(t); } }
+                    Btn { text: "Create"; clicked => { root.pl-create(root.new-name); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field { placeholder-text: "Paste a YouTube / YouTube Music playlist link"; text <=> root.link-text; accepted(t) => { root.pl-open-link(t); } }
+                    Btn { text: "Open"; clicked => { root.pl-open-link(root.link-text); } }
+                }
+                if root.signed-in : Btn { text: "Load my YouTube Music library"; clicked => { root.pl-load-library(); } }
+                ListView {
+                    vertical-stretch: 1;
+                    for r[i] in root.pl-rows : RowItem { item: r; activate => { root.pl-open(i); } }
+                }
+            }
+
+            if root.tab == 2 && root.pl-view == 1 : VerticalLayout {
+                padding: 10px; spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { text: "← Back"; clicked => { root.pl-back(); } }
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center;
+                        Text { text: root.pl-title; overflow: elide; font-size: 17px; font-weight: 700; color: G.fg; }
+                        Text { text: root.pl-info; font-size: 12px; color: G.muted; }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { text: "Play"; primary: true; clicked => { root.pl-play(false); } }
+                    Btn { text: "Shuffle"; clicked => { root.pl-play(true); } }
+                    Btn { text: "Add to queue"; clicked => { root.pl-enqueue(); } }
+                    if !root.pl-local : Btn { text: "Save to my playlists"; clicked => { root.pl-import(); } }
+                    if root.pl-local : Btn { text: "Delete playlist"; clicked => { root.pl-delete(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                if root.pl-local : HorizontalLayout {
+                    spacing: 8px;
+                    Field { placeholder-text: "Rename playlist"; text <=> root.rename-text; accepted(t) => { root.pl-rename(t); } }
+                    Btn { text: "Rename"; clicked => { root.pl-rename(root.rename-text); } }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for r[i] in root.pl-tracks : RowItem {
+                        item: r; a1: "+ Queue"; a2: root.pl-local ? "Remove" : "+ List";
+                        activate => { root.pl-track-play(i); }
+                        act1 => { root.pl-track-queue(i); }
+                        act2 => { if (root.pl-local) { root.pl-track-remove(i); } else { root.pl-track-add(i); } }
+                    }
+                }
+            }
+
+            if root.tab == 3 : VerticalLayout {
+                padding: 16px; spacing: 10px; alignment: start;
+                Text { text: root.signed-in ? "Signed in" : "Not signed in"; font-size: 20px; font-weight: 700; color: G.fg; }
+                Text { text: root.account-text; wrap: word-wrap; color: G.muted; }
+                Text { text: "Sign in at music.youtube.com in your browser first, then import that login here. Your cookies are stored only on this PC, are never sent to your phone, and are used only to talk to YouTube."; wrap: word-wrap; font-size: 12px; color: G.muted; }
+                Text { text: "Import from a browser on this PC:"; color: G.fg; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { text: "Firefox"; clicked => { root.login-browser("firefox"); } }
+                    Btn { text: "Edge"; clicked => { root.login-browser("edge"); } }
+                    Btn { text: "Chrome"; clicked => { root.login-browser("chrome"); } }
+                    Btn { text: "Safari"; clicked => { root.login-browser("safari"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+                Text { text: "Or paste the contents of a cookies.txt file (Netscape format):"; color: G.fg; }
+                TextEdit { height: 130px; text <=> root.cookie-text; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Btn { text: "Import pasted cookies"; primary: true; clicked => { root.login-import(root.cookie-text); } }
+                    if root.signed-in : Btn { text: "Sign out"; clicked => { root.logout(); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+
+            if root.tab == 4 : VerticalLayout {
+                padding: 16px; spacing: 10px; alignment: start;
+                Text { text: "Control playback from your phone"; font-size: 20px; font-weight: 700; color: G.fg; }
+                Text { text: "Phone and PC must be on the same Wi-Fi. Scan this code with your phone camera; the page opens in the phone's browser. Add it to your home screen for an app-like icon and lock-screen controls."; wrap: word-wrap; color: G.muted; }
+                HorizontalLayout {
+                    alignment: start;
+                    Rectangle {
+                        width: 280px; height: 280px; background: white; border-radius: 8px;
+                        Image { source: root.qr; width: 264px; height: 264px; image-rendering: pixelated; }
+                    }
+                }
+                Text { text: root.pair-url; wrap: word-wrap; font-size: 12px; color: G.muted; }
+                HorizontalLayout { alignment: start; Btn { text: "Reset pairing (invalidates old phones)"; clicked => { root.reset-pairing(); } } }
+            }
+        }
+
+        // ------------------------------------------------ player bar
+        Rectangle { height: 1px; background: G.border; }
+        Rectangle {
+            height: 116px;
+            background: G.surface;
+            VerticalLayout {
+                padding: 10px; spacing: 4px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1; alignment: center;
+                        Text { text: root.np-title == "" ? "Nothing playing" : root.np-title; overflow: elide; font-weight: 700; color: G.fg; }
+                        Text { text: root.np-sub; overflow: elide; font-size: 12px; color: G.muted; }
+                    }
+                    Btn { text: "Prev"; clicked => { root.prev(); } }
+                    Btn { text: root.playing ? "Pause" : "Play"; primary: true; min-width: 100px; clicked => { root.toggle(); } }
+                    Btn { text: "Next"; clicked => { root.next(); } }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: Math.floor(root.pos / 60) + ":" + (Math.mod(Math.floor(root.pos), 60) < 10 ? "0" : "") + Math.mod(Math.floor(root.pos), 60); vertical-alignment: center; font-size: 12px; color: G.muted; min-width: 36px; }
+                    Bar { horizontal-stretch: 1; value: root.dur > 0 ? root.pos / root.dur : 0; released(f) => { root.seek(f * root.dur); } }
+                    Text { text: Math.floor(root.dur / 60) + ":" + (Math.mod(Math.floor(root.dur), 60) < 10 ? "0" : "") + Math.mod(Math.floor(root.dur), 60); vertical-alignment: center; font-size: 12px; color: G.muted; min-width: 36px; }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text { text: "Volume"; vertical-alignment: center; font-size: 12px; color: G.muted; }
+                    Bar { width: 200px; value: root.volume / 100; released(f) => { root.volume = f * 100; root.set-volume(f * 100); } }
+                    Rectangle { horizontal-stretch: 1; }
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------ "add to playlist" picker
+    if root.picker-open : Rectangle {
+        background: black.with-alpha(0.45);
+        TouchArea { clicked => { root.picker-open = false; } }
+        Rectangle {
+            width: min(460px, parent.width - 40px);
+            height: min(440px, parent.height - 40px);
+            background: G.bg;
+            border-radius: 10px;
+            border-width: 1px;
+            border-color: G.border;
+            TouchArea { }
+            VerticalLayout {
+                padding: 12px; spacing: 8px;
+                Text { text: "Add to playlist"; font-size: 17px; font-weight: 700; color: G.fg; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Field { placeholder-text: "New playlist name"; text <=> root.picker-name; accepted(t) => { root.picker-create(t); } }
+                    Btn { text: "Create"; clicked => { root.picker-create(root.picker-name); } }
+                }
+                ListView {
+                    vertical-stretch: 1;
+                    for r[i] in root.picker-rows : RowItem { item: r; activate => { root.picker-choose(i); } }
+                }
+                HorizontalLayout { alignment: end; Btn { text: "Cancel"; clicked => { root.picker-open = false; } } }
+            }
+        }
+    }
+}

@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e0e11"><meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes"><title>YTM Lite</title>
+<link rel="icon" href="/icon.svg">
+<style>
+:root{--bg:#0e0e11;--card:#1a1a20;--fg:#f2f2f5;--dim:#9a9aa6;--acc:#ff3d57}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px system-ui,sans-serif;display:flex;flex-direction:column;height:100dvh}
+header{display:flex;gap:8px;padding:10px;padding-top:max(10px,env(safe-area-inset-top))}
+input[type=search],input[type=text]{flex:1;min-width:0;background:var(--card);border:0;color:var(--fg);padding:12px 14px;border-radius:12px;font-size:16px}
+.tabs{display:flex;gap:6px;padding:0 10px 6px}
+.tabs button{flex:1;background:none;border:0;color:var(--dim);padding:8px;border-bottom:2px solid transparent;font-size:14px}
+.tabs button.on{color:var(--fg);border-color:var(--acc)}
+main{flex:1;overflow-y:auto;padding:0 10px 10px}
+.row{display:flex;align-items:center;gap:10px;padding:8px;border-radius:10px}
+.row:active{background:var(--card)}.row.cur{background:var(--card)}
+.row img,.ph{width:46px;height:46px;border-radius:6px;object-fit:cover;background:#26262e;flex:none}
+.meta{flex:1;min-width:0}.t,.a{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.a{color:var(--dim);font-size:13px}
+.row.cur .t{color:var(--acc)}
+.btn{background:none;border:0;color:var(--fg);font-size:20px;padding:8px 11px;border-radius:50%}
+.btn:active{background:#2a2a33}
+.pill{background:var(--card);border:0;color:var(--fg);padding:9px 14px;border-radius:18px;font-size:14px}
+.pill.pri{background:var(--acc)}
+.bar{display:flex;gap:8px;padding:6px 0;flex-wrap:wrap;align-items:center}
+.msg{color:var(--dim);text-align:center;padding:24px 10px}.err{color:#ff8a8a}
+h3{margin:12px 4px 4px;font-size:13px;color:var(--dim);font-weight:600}
+footer{background:var(--card);padding:10px 14px max(10px,env(safe-area-inset-bottom));border-top:1px solid #26262e}
+.np{display:flex;gap:10px;align-items:center;margin-bottom:6px}
+.ctrl{display:flex;justify-content:center;align-items:center;gap:10px}
+.play{background:var(--fg);color:#000;width:52px;height:52px;font-size:22px}
+.seek{display:flex;align-items:center;gap:8px;color:var(--dim);font-size:12px}
+input[type=range]{flex:1;accent-color:var(--acc);height:28px}
+.vol{display:flex;align-items:center;gap:8px;margin-top:2px;color:var(--dim)}
+.small{font-size:12px;color:var(--dim);display:flex;justify-content:space-between;align-items:center;padding:6px 8px;gap:8px}
+.small label{display:flex;gap:6px;align-items:center}
+#ov{position:fixed;inset:0;background:#000a;display:none;align-items:flex-end;justify-content:center;z-index:9}
+#ov.on{display:flex}#sheet{background:var(--card);width:100%;max-width:520px;max-height:70dvh;overflow-y:auto;border-radius:16px 16px 0 0;padding:12px}
+</style></head><body>
+<header><input id="q" type="search" placeholder="Search songs, artists, or paste a playlist link" autocomplete="off" enterkeyhint="search"></header>
+<div class="tabs"><button id="tS" class="on">Search</button><button id="tQ">Queue</button><button id="tL">Playlists</button></div>
+<main id="main"></main>
+<footer>
+ <div class="np"><div id="art" class="ph"></div><div class="meta"><div class="t" id="nt">Nothing playing</div><div class="a" id="na"></div></div><button class="btn" id="bl" title="Lock-screen controls">🔒</button></div>
+ <div class="seek"><span id="p0">0:00</span><input id="seek" type="range" min="0" max="1" step="1" value="0"><span id="p1">0:00</span></div>
+ <div class="ctrl"><button class="btn" id="bp">⏮</button><button class="btn play" id="bt">▶</button><button class="btn" id="bn">⏭</button></div>
+ <div class="vol">🔈<input id="vol" type="range" min="0" max="100" step="1" value="70">🔊</div>
+</footer>
+<div id="ov"><div id="sheet"></div></div>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+let token=localStorage.getItem("ytm_token")||"";
+const m=location.hash.match(/t=([0-9a-f]{32})/);
+if(m){token=m[1];localStorage.setItem("ytm_token",token);history.replaceState(null,"",location.pathname)}
+if(token){const l=document.createElement("link");l.rel="manifest";l.href="/manifest.webmanifest?t="+token;document.head.append(l)}
+let tab="S",results=[],S={queue:[],idx:null},qver=-1,dragging=false,volDrag=false,msg="",
+    lists=[],detail=null,lib=null;
+const fmt=s=>{s=Math.max(0,Math.floor(s||0));return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")};
+async function api(path,body){
+  const r=await fetch(path,{method:body?"POST":"GET",headers:{"X-Token":token,...(body?{"Content-Type":"application/json"}:{})},body:body?JSON.stringify(body):undefined});
+  if(r.status===401&&path.indexOf("/api/library")<0&&path.indexOf("/api/state")<0)throw new Error("Not paired. Scan the QR code on the PC (Phone tab).");
+  if(r.status===401&&path.indexOf("/api/state")===0)throw new Error("Not paired. Scan the QR code on the PC (Phone tab).");
+  const j=await r.json();if(!r.ok)throw new Error(j.error||r.statusText);return j}
+const run=(p,b,after)=>api(p,b).then(j=>{msg="";poll();if(after)return after(j)}).catch(e=>flash(e.message));
+const cmd=(a,v)=>run("/api/cmd",{a,v});
+function flash(t){msg=t;render()}
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text!=null)e.textContent=text;return e}
+function btn(label,fn,cls){const b=el("button",cls||"pill",label);b.onclick=e=>{e.stopPropagation();fn()};return b}
+function row(t,cur,tap,sides){
+  const r=el("div","row"+(cur?" cur":""));
+  if(t.i){const im=el("img");im.loading="lazy";im.referrerPolicy="no-referrer";im.src=t.i;r.append(im)}else r.append(el("div","ph"));
+  const mt=el("div","meta");mt.append(el("div","t",t.t||t.name||t.title),el("div","a",t.sub!=null?t.sub:((t.a||"")+(t.d?(t.a?" · ":"")+fmt(t.d):""))));
+  r.append(mt);r.onclick=tap;(sides||[]).forEach(([l,f])=>r.append(btn(l,f,"btn")));return r}
+
+// ---- add-to-playlist sheet
+async function pick(tracks){
+  try{lists=(await api("/api/playlists")).lists}catch(e){return flash(e.message)}
+  const sh=$("sheet");sh.textContent="";sh.append(el("h3",null,"Add to playlist"));
+  sh.append(btn("＋ New playlist…",async()=>{const n=prompt("Playlist name");if(!n)return;
+    try{await api("/api/playlists",{name:n,tracks});flash("Playlist created.")}catch(e){flash(e.message)}$("ov").classList.remove("on")},"pill pri"));
+  lists.forEach(l=>sh.append(row({name:l.name,sub:l.count+" tracks",i:l.thumb},false,async()=>{
+    try{const r=await api("/api/playlists/"+l.id+"/add",{tracks});flash(r.added?"Added.":"Already in that playlist.")}catch(e){flash(e.message)}
+    $("ov").classList.remove("on")})));
+  $("ov").classList.add("on")}
+$("ov").onclick=e=>{if(e.target===$("ov"))$("ov").classList.remove("on")};
+
+// ---- render
+function render(){
+  const main=$("main");main.textContent="";
+  if(msg)main.append(el("div","msg err",msg));
+  if(tab==="S"){
+    if(!results.length)main.append(el("div","msg",'Search for a song or artist, or paste a playlist link.'));
+    results.forEach((t,i)=>main.append(row(t,false,()=>run("/api/play",{tracks:results.slice(i,i+50),start:0}),[
+      ["＋",()=>run("/api/enqueue",{track:t})],["☰",()=>pick([t])]])))
+  }else if(tab==="Q"){
+    const top=el("div","small");const lab=el("label");const cb=el("input");cb.type="checkbox";cb.checked=!!S.radio;
+    cb.onchange=()=>cmd("radio",cb.checked);lab.append(cb,document.createTextNode("Keep playing similar songs"));
+    top.append(lab,btn("Save as playlist",()=>{const n=prompt("Playlist name","Saved queue");if(n)run("/api/playlists",{name:n,from_queue:true},()=>flash("Queue saved as a playlist."))}),btn("Clear",()=>cmd("clear")));main.append(top);
+    if(!S.queue.length)main.append(el("div","msg","Queue is empty."));
+    S.queue.forEach((t,i)=>main.append(row(t,i===S.idx,()=>cmd("jump",i),[["☰",()=>pick([t])],["✕",()=>cmd("remove",i)]])))
+  }else renderLists(main)}
+async function loadLists(){try{lists=(await api("/api/playlists")).lists}catch(e){msg=e.message}render()}
+function renderLists(main){
+  if(detail){
+    const d=detail;main.append(btn("← Back",()=>{detail=null;loadLists()}));
+    main.append(el("h3",null,d.title+" · "+d.tracks.length+" tracks"));
+    const bar=el("div","bar");
+    const body=(extra)=>({...extra,id:d.id});
+    bar.append(btn("▶ Play",()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",body({shuffle:false})),"pill pri"),
+      btn("🔀 Shuffle",()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",body({shuffle:true}))),
+      btn("Add to queue",()=>d.local?run("/api/playlists/"+d.id+"/enqueue",{}):run("/api/enqueue",{tracks:d.tracks.slice(0,200)})));
+    if(d.local){
+      bar.append(btn("Rename",()=>{const n=prompt("New name",d.title);if(n)run("/api/playlists/"+d.id+"/rename",{name:n},()=>{d.title=n;render()})}),
+                 btn("Delete",()=>{if(confirm("Delete this playlist?"))run("/api/playlists/"+d.id+"/delete",{},()=>{detail=null;loadLists()})}))
+    }else bar.append(btn("Save to my playlists",()=>run("/api/yt/import",{id:d.id},()=>flash("Saved."))));
+    main.append(bar);
+    d.tracks.forEach((t,i)=>main.append(row(t,false,()=>run(d.local?"/api/playlists/"+d.id+"/play":"/api/yt/play",{id:d.id,start:i}),
+      d.local?[["＋",()=>run("/api/enqueue",{track:t})],["✕",()=>run("/api/playlists/"+d.id+"/remove",{i},async()=>{detail=await openLocal(d.id);render()})]]
+             :[["＋",()=>run("/api/enqueue",{track:t})],["☰",()=>pick([t])]])));
+    return}
+  const nb=el("div","bar");const ni=el("input");ni.type="text";ni.placeholder="New playlist name";
+  nb.append(ni,btn("Create",()=>{if(ni.value.trim())api("/api/playlists",{name:ni.value}).then(loadLists).catch(e=>flash(e.message))}));main.append(nb);
+  const lb=el("div","bar");const li=el("input");li.type="text";li.placeholder="Paste a YouTube / YouTube Music playlist link";
+  lb.append(li,btn("Open",()=>openYt(li.value)));main.append(lb);
+  main.append(el("h3",null,"My playlists"));
+  if(!lists.length)main.append(el("div","msg","No playlists yet."));
+  lists.forEach(l=>main.append(row({name:l.name,sub:l.count+" tracks",i:l.thumb},false,async()=>{detail=await openLocal(l.id);render()})));
+  main.append(el("h3",null,"YouTube Music library"));
+  if(!S.signed_in)main.append(el("div","msg","Sign in on the PC (Account tab) to see your playlists and liked songs here."));
+  else if(!lib)main.append(btn("Load my library",async()=>{try{lib=(await api("/api/library")).lists}catch(e){return flash(e.message)}render()}));
+  else lib.forEach(l=>main.append(row({name:l.title,sub:l.sub},false,()=>openYt(l.id))))}
+async function openLocal(id){try{const j=await api("/api/playlists/"+id);return {local:true,id:j.id,title:j.name,tracks:j.tracks}}catch(e){flash(e.message);return null}}
+async function openYt(q){if(!q.trim())return;msg="Opening…";render();
+  try{const j=await api("/api/yt/open",{q});msg="";detail={local:false,id:j.id,title:j.title,tracks:j.tracks}}catch(e){msg=e.message}render()}
+
+// ---- player bar + lock-screen controls
+let ms=false,silent=null;
+function paint(){
+  const t=S.queue&&S.idx!=null?S.queue[S.idx]:null;
+  $("nt").textContent=S.error&&!t?S.error:(t?t.t:"Nothing playing");
+  $("na").textContent=S.error&&t?S.error:(t?t.a:(S.alive===false?"Player engine starting…":""));
+  $("art").replaceWith(Object.assign(t&&t.i?Object.assign(el("img"),{src:t.i,referrerPolicy:"no-referrer"}):el("div"),{id:"art",className:"ph"}));
+  $("bt").textContent=S.playing?"⏸":(S.loading?"…":"▶");
+  if(!dragging){$("seek").max=Math.max(1,S.dur||1);$("seek").value=S.pos||0;$("p0").textContent=fmt(S.pos)}
+  $("p1").textContent=fmt(S.dur);
+  if(!volDrag)$("vol").value=S.vol??70;
+  document.title=t?t.t+" – YTM Lite":"YTM Lite";
+  if(ms&&"mediaSession" in navigator){
+    if(t){const cur=navigator.mediaSession.metadata;
+      if(!cur||cur.title!==t.t)navigator.mediaSession.metadata=new MediaMetadata({title:t.t,artist:t.a||"",album:"YTM Lite",artwork:t.i?[{src:t.i,sizes:"320x180"}]:[]})}
+    navigator.mediaSession.playbackState=S.playing?"playing":"paused";
+    try{if(S.dur>0)navigator.mediaSession.setPositionState({duration:S.dur,position:Math.min(S.pos||0,S.dur),playbackRate:1})}catch(e){}}}
+function wav(){ // 1 s of silence: keeps the phone's media session alive so lock-screen buttons control the PC
+  const n=8000,b=new ArrayBuffer(44+n),v=new DataView(b),w=(o,s)=>[...s].forEach((c,i)=>v.setUint8(o+i,c.charCodeAt(0)));
+  w(0,"RIFF");v.setUint32(4,36+n,true);w(8,"WAVEfmt ");v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,1,true);
+  v.setUint32(24,8000,true);v.setUint32(28,8000,true);v.setUint16(32,1,true);v.setUint16(34,8,true);w(36,"data");v.setUint32(40,n,true);
+  new Uint8Array(b,44).fill(128);return URL.createObjectURL(new Blob([b],{type:"audio/wav"}))}
+function setMs(on){
+  ms=on;localStorage.setItem("ytm_ms",on?"1":"0");$("bl").style.opacity=on?1:.45;
+  if(!("mediaSession" in navigator))return;
+  if(on){
+    if(!silent){silent=new Audio(wav());silent.loop=true;silent.volume=.01}
+    silent.play().catch(()=>{});
+    const h=(a,f)=>{try{navigator.mediaSession.setActionHandler(a,f)}catch(e){}};
+    h("play",()=>cmd("toggle"));h("pause",()=>cmd("toggle"));h("nexttrack",()=>cmd("next"));h("previoustrack",()=>cmd("prev"));
+    h("seekto",d=>cmd("seek",d.seekTime));h("seekforward",()=>cmd("seek",Math.min((S.pos||0)+10,S.dur||1e9)));h("seekbackward",()=>cmd("seek",Math.max((S.pos||0)-10,0)));
+    paint()
+  }else if(silent){silent.pause();navigator.mediaSession.metadata=null}}
+$("bl").onclick=()=>{setMs(!ms);flash(ms?"Lock-screen controls on (a silent sound plays on this phone).":"Lock-screen controls off.")};
+async function poll(){
+  try{const j=await api("/api/state?qv="+qver);if(!j.queue)j.queue=S.queue;else qver=j.qver;
+    const was=S;S=j;if(msg&&/Not paired|Searching/.test(msg)===false&&false){}paint();
+    if(tab==="Q"&&(j.qver!==was.qver||j.idx!==was.idx||j.radio!==was.radio))render();
+    if(tab==="L"&&was.signed_in!==j.signed_in)render()}
+  catch(e){msg=e.message;render()}}
+let timer=null;function loop(){clearInterval(timer);if(!document.hidden){poll();timer=setInterval(poll,1000)}}
+document.addEventListener("visibilitychange",loop);
+const setTab=t=>{tab=t;$("tS").className=t==="S"?"on":"";$("tQ").className=t==="Q"?"on":"";$("tL").className=t==="L"?"on":"";msg="";t==="L"?loadLists():render()};
+$("tS").onclick=()=>setTab("S");$("tQ").onclick=()=>setTab("Q");$("tL").onclick=()=>setTab("L");
+$("q").addEventListener("keydown",async e=>{if(e.key!=="Enter")return;const q=e.target.value.trim();if(!q)return;e.target.blur();
+  setTab("S");results=[];msg="";$("main").replaceChildren(el("div","msg","Searching…"));
+  try{results=(await api("/api/search",{q})).results}catch(x){msg=x.message}render()});
+$("bt").onclick=()=>cmd("toggle");$("bn").onclick=()=>cmd("next");$("bp").onclick=()=>cmd("prev");
+$("seek").oninput=e=>{dragging=true;$("p0").textContent=fmt(e.target.value)};
+$("seek").onchange=e=>{dragging=false;cmd("seek",+e.target.value)};
+$("vol").oninput=()=>{volDrag=true};$("vol").onchange=e=>{volDrag=false;cmd("volume",+e.target.value)};
+$("bl").style.opacity=.45;if(localStorage.getItem("ytm_ms")==="1")document.addEventListener("click",()=>{if(!ms)setMs(true)},{once:true});
+render();loop();
+</script></body></html>
